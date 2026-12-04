@@ -1,0 +1,19 @@
+# Allow the KUMA kiosk user to spawn the elevated DHCP server child
+# for direct-attach mode (Settings → Connections → Direct-Attach DHCP).
+# Installed by install-kiosk.sh at /etc/sudoers.d/kuma-dhcp with
+# username substituted. Never edit directly — use
+# `sudo visudo -f /etc/sudoers.d/kuma-dhcp`.
+#
+# Scope: the AppImage at /opt/kuma-timer/KUMA-Timer.AppImage, invoked
+# only with --dhcp-mode and the --setup-and-run path through the
+# bundled dhcp_server module. argparse in dhcp_server validates
+# every parameter (NIC name, IP, mask, lease seconds) so arbitrary
+# commands cannot be smuggled through.
+#
+# Why NOPASSWD: the kiosk has no display for an interactive sudo
+# prompt — the user enables direct-attach via the touchscreen or web
+# admin and the sudoers entry lets us spawn the privileged child
+# without dropping into a TTY for a password.
+
+__USER__ ALL=(root) NOPASSWD: /opt/kuma-timer/KUMA-Timer.AppImage --dhcp-mode *
+__USER__ ALL=(root) NOPASSWD: /usr/bin/python3 -m control_package.dhcp_server *

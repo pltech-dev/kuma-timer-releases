@@ -105,18 +105,13 @@ TMPDIR="$(mktemp -d -t kuma-install-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
 cd "$TMPDIR"
 
-# Find the most-recently-published release (including pre-releases).
-# /releases/latest skips pre-releases → breaks installs when only rc
-# builds exist. The /releases list endpoint doesn't sort by date, it
-# sorts by release-object ID (creation order of the RELEASE entity,
-# which can be older than the tag it points to if the release object
-# was created-then-updated). We fetch a window of recent releases and
-# pick the newest one that actually carries the Pi AppImage (the repo also holds
-# Dashboard releases, which don't).
-# Python 3 ships with Pi OS Bookworm, so we use it (jq isn't default).
+# Newest stable release that carries the Pi image: no drafts or test builds, and
+# the repo also holds releases without a Pi image (Dashboard). /releases/latest
+# can't do that, and the list isn't ordered by publish date, so filter and sort
+# here. Python 3 ships with Pi OS (jq isn't default).
 echo "→ Looking up latest release tag…"
 LATEST_TAG="$(curl -fsSL "$GH_API/releases?per_page=30" \
-  | python3 -c 'import json, sys; rel=json.load(sys.stdin); a=sys.argv[1]; ok=[r for r in rel if any(x["name"]==a for x in r.get("assets", []))]; print(sorted(ok, key=lambda r: r["published_at"], reverse=True)[0]["tag_name"])' "$APPIMAGE_NAME" \
+  | python3 -c 'import json, sys; rel=json.load(sys.stdin); a=sys.argv[1]; ok=[r for r in rel if not r.get("draft") and not r.get("prerelease") and any(x["name"]==a for x in r.get("assets", []))]; print(sorted(ok, key=lambda r: r["published_at"], reverse=True)[0]["tag_name"])' "$APPIMAGE_NAME" \
   2>/dev/null || true)"
 if [[ -z "$LATEST_TAG" ]]; then
   echo "ERROR: couldn't resolve latest release tag from $GH_API"
@@ -155,6 +150,12 @@ for f in "${KIOSK_FILES[@]}"; do
   fi
 done
 chmod +x install-kiosk.sh update-kuma.sh
+
+# Lets the kiosk start Direct-Attach DHCP without a password. Not needed to run.
+if ! curl -fsSL --retry 3 --retry-delay 2 -o kuma-dhcp.sudoers "$RAW_BASE/kuma-dhcp.sudoers"; then
+  rm -f kuma-dhcp.sudoers
+  echo "     (warn) couldn't fetch kuma-dhcp.sudoers — Direct-Attach DHCP stays off"
+fi
 
 # ── Run kiosk installer ──────────────────────────────────────────────────────
 

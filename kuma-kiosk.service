@@ -28,6 +28,9 @@ ExecStart=/opt/kuma-timer/KUMA-Timer.AppImage
 # exits with code 0 after saving config, systemd brings it straight back
 # up with the new settings applied.
 Restart=always
+# Signal only the app on stop: the AppImage's file system must outlive its shutdown.
+KillMode=mixed
+TimeoutStopSec=30
 RestartSec=2
 
 # Let Qt grab input on first boot

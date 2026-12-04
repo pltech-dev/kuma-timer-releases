@@ -39,6 +39,7 @@ SKIP_FIREWALL=0
 SKIP_UNCLUTTER=0
 SKIP_HOTSPOT=1      # hotspot is opt-in — default skip to avoid hijacking wlan0
 SKIP_QUIET_BOOT=1   # quiet boot touches /boot/firmware — opt-in only
+SKIP_BLACK_DESKTOP=0 # black wallpaper + hidden panel for smoother restarts
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -50,6 +51,7 @@ while [[ $# -gt 0 ]]; do
         --skip-hotspot)     SKIP_HOTSPOT=1; shift ;;
         --enable-hotspot)   SKIP_HOTSPOT=0; shift ;;
         --quiet-boot)       SKIP_QUIET_BOOT=0; shift ;;
+        --skip-black-desktop) SKIP_BLACK_DESKTOP=1; shift ;;
         -h|--help)
             sed -n '2,30p' "$0"
             exit 0
@@ -77,13 +79,20 @@ uninstall() {
         nmcli connection delete KUMA-Client  2>/dev/null || true
     fi
     rm -f "/etc/systemd/system/${SERVICE_NAME}@.service"
+    rm -f "/etc/systemd/system/${SERVICE_NAME}@.service.d/10-stop.conf"   # added by update-kuma.sh
+    rmdir "/etc/systemd/system/${SERVICE_NAME}@.service.d" 2>/dev/null || true
     rm -f /etc/systemd/system/kuma-wifi.service
     rm -f /etc/systemd/system/kuma-iptables-restore.service
     rm -f /etc/iptables/rules.v4
     rm -f /etc/sudoers.d/kuma-wifi
     rm -f /etc/sudoers.d/kuma-selfupdate
+    rm -f /etc/sudoers.d/kuma-dhcp
     rm -f "/home/$TARGET_USER/.config/autostart/kuma-unclutter.desktop"
     rm -f "/home/$TARGET_USER/.config/autostart/disable-screensaver.desktop"
+    rm -f "/home/$TARGET_USER/.config/autostart/kuma-black-bg.desktop"
+    rm -f "/home/$TARGET_USER/.config/pcmanfm/LXDE-pi/desktop-items-0.conf" 2>/dev/null || true
+    rm -f "/home/$TARGET_USER/.config/gtk-3.0/settings.ini" 2>/dev/null || true
+    rm -f "/home/$TARGET_USER/.config/environment.d/kuma-dark-theme.conf" 2>/dev/null || true
     rm -rf "$INSTALL_DIR"
     systemctl daemon-reload
     echo "Done. (autologin / firewall rules were not reverted; do that manually if needed.)"
@@ -159,6 +168,21 @@ if [[ $SKIP_HOTSPOT -eq 0 ]]; then
     fi
 fi
 
+# ── 3b. DHCP direct-attach sudoers ────────────────────────────────────────────
+# Lets the kiosk user spawn the elevated dhcp_server child (Settings →
+# Connections → Direct-Attach DHCP) without an interactive password
+# prompt — the kiosk has no terminal for one. Scope is narrow: only
+# the AppImage with --dhcp-mode (or system python -m on dev installs).
+if [[ -f "$SCRIPT_DIR/kuma-dhcp.sudoers" ]]; then
+    sed "s/__USER__/$TARGET_USER/g" "$SCRIPT_DIR/kuma-dhcp.sudoers" \
+        > /etc/sudoers.d/kuma-dhcp
+    chmod 440 /etc/sudoers.d/kuma-dhcp
+    visudo -cf /etc/sudoers.d/kuma-dhcp >/dev/null || {
+        echo "     (warn) kuma-dhcp sudoers invalid — removing"
+        rm -f /etc/sudoers.d/kuma-dhcp
+    }
+fi
+
 # ── 4. Audio group — user needs it for LTC / sound ────────────────────────────
 usermod -aG audio "$TARGET_USER" || true
 
@@ -192,7 +216,66 @@ X-GNOME-Autostart-enabled=true
 EOF
 fi
 
+# ── 6.5. Black wallpaper + hidden panel (minimise flash on restart) ───────────
+# Paweł-requested: when the AppImage restarts (Save & Restart from the
+# web admin, or a crash-respawn by systemd), the brief 2-3 s window
+# between 'kiosk process gone' and 'kiosk fullscreen up again' shows
+# the plain desktop. A black wallpaper + hidden taskbar makes that
+# window look like a clean fade rather than a jarring flash of the
+# Pi OS default environment.
+if [[ $SKIP_BLACK_DESKTOP -eq 0 ]]; then
+    echo "  → setting black wallpaper + hiding panel for smoother kiosk restarts…"
+
+    # (a) Wallpaper: solid black via pcmanfm desktop config. Works for
+    #     both the Wayland (labwc + wayfire) and X11 (LXDE) sessions
+    #     that Pi OS Bookworm ships with — both read this file.
+    mkdir -p "/home/$TARGET_USER/.config/pcmanfm/LXDE-pi"
+    cat > "/home/$TARGET_USER/.config/pcmanfm/LXDE-pi/desktop-items-0.conf" <<EOF
+[*]
+wallpaper_mode=color
+desktop_bg=#000000
+desktop_fg=#000000
+desktop_shadow=#000000
+show_trash=0
+show_documents=0
+show_mounts=0
+EOF
+
+    # (b) Second wallpaper path — Bookworm Wayland session uses a
+    #     different file for the labwc greeter background.
+    if command -v swaybg >/dev/null 2>&1 || apt-cache show swaybg >/dev/null 2>&1; then
+        apt-get install -y --no-install-recommends swaybg 2>/dev/null || true
+        cat > "/home/$TARGET_USER/.config/autostart/kuma-black-bg.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=KUMA black background
+Exec=sh -c 'pkill -f "swaybg " 2>/dev/null; swaybg -c "#000000"'
+X-GNOME-Autostart-enabled=true
+EOF
+    fi
+
+    # (c) Panel (taskbar) — KEEP IT VISIBLE. Paweł: 'nie ukrywaj calkiem
+    #     gornych ikonek od wifi y aktualizacji — nie zabierajmy
+    #     uzytkownikowi wszystkiego'. User needs to see wifi / update /
+    #     clock indicators even in kiosk mode, especially during support
+    #     calls. We just nudge the system toward dark theme so the panel
+    #     is dark grey instead of default light theme — still visible,
+    #     blends with the black wallpaper on a restart flash.
+    mkdir -p "/home/$TARGET_USER/.config/gtk-3.0"
+    cat > "/home/$TARGET_USER/.config/gtk-3.0/settings.ini" <<'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=true
+EOF
+    # Raspberry Pi OS Bookworm labwc session reads this env var to pick
+    # a GTK theme for the panel and menus. Prefer-Adwaita-dark is built-in.
+    mkdir -p "/home/$TARGET_USER/.config/environment.d"
+    cat > "/home/$TARGET_USER/.config/environment.d/kuma-dark-theme.conf" <<'EOF'
+GTK_THEME=Adwaita:dark
+EOF
+fi
+
 chown -R "$TARGET_USER:$TARGET_USER" "/home/$TARGET_USER/.config/autostart"
+chown -R "$TARGET_USER:$TARGET_USER" "/home/$TARGET_USER/.config/pcmanfm" 2>/dev/null || true
 
 # ── 7. Auto-login (Pi OS only — uses raspi-config) ────────────────────────────
 if [[ $SKIP_AUTOLOGIN -eq 0 ]]; then
@@ -290,7 +373,8 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
   "kiosk_mode": true,
   "web_enabled": true,
   "web_port": 5555,
-  "web_control_password": "kuma"
+  "web_control_password": "kuma",
+  "telemetry_enabled": true
 }
 EOF
     chown "$TARGET_USER:$TARGET_USER" "$CONFIG_FILE"
@@ -309,6 +393,7 @@ cfg["kiosk_mode"] = True
 cfg.setdefault("web_enabled", True)
 cfg.setdefault("web_port", 5555)
 cfg.setdefault("web_control_password", "kuma")
+cfg.setdefault("telemetry_enabled", True)
 with open(p, "w") as f: json.dump(cfg, f, indent=2)
 PYEOF
     chown "$TARGET_USER:$TARGET_USER" "$CONFIG_FILE"

@@ -90,7 +90,11 @@ uninstall() {
     rm -f "/home/$TARGET_USER/.config/autostart/kuma-unclutter.desktop"
     rm -f "/home/$TARGET_USER/.config/autostart/disable-screensaver.desktop"
     rm -f "/home/$TARGET_USER/.config/autostart/kuma-black-bg.desktop"
-    rm -f "/home/$TARGET_USER/.config/pcmanfm/LXDE-pi/desktop-items-0.conf" 2>/dev/null || true
+    for conf in "/home/$TARGET_USER"/.config/pcmanfm/{default,LXDE-pi}/desktop-items-{0,1}.conf; do
+        grep -q '^# KUMA kiosk' "$conf" 2>/dev/null || continue
+        rm -f "$conf"
+        [[ ! -f "$conf.before-kuma" ]] || mv "$conf.before-kuma" "$conf"
+    done
     rm -f "/home/$TARGET_USER/.config/gtk-3.0/settings.ini" 2>/dev/null || true
     rm -f "/home/$TARGET_USER/.config/environment.d/kuma-dark-theme.conf" 2>/dev/null || true
     rm -rf "$INSTALL_DIR"
@@ -226,11 +230,19 @@ fi
 if [[ $SKIP_BLACK_DESKTOP -eq 0 ]]; then
     echo "  → setting black wallpaper + hiding panel for smoother kiosk restarts…"
 
-    # (a) Wallpaper: solid black via pcmanfm desktop config. Works for
-    #     both the Wayland (labwc + wayfire) and X11 (LXDE) sessions
-    #     that Pi OS Bookworm ships with — both read this file.
-    mkdir -p "/home/$TARGET_USER/.config/pcmanfm/LXDE-pi"
-    cat > "/home/$TARGET_USER/.config/pcmanfm/LXDE-pi/desktop-items-0.conf" <<EOF
+    # (a) Wallpaper: solid black, no desktop icons, via pcmanfm's own config.
+    #     Pi OS Trixie reads the "default" profile, Bookworm "LXDE-pi"; one file
+    #     per screen. A file the user already had is kept as .before-kuma.
+    for profile in default LXDE-pi; do
+        dir="/home/$TARGET_USER/.config/pcmanfm/$profile"
+        mkdir -p "$dir"
+        for n in 0 1; do
+            conf="$dir/desktop-items-$n.conf"
+            if [[ -f "$conf" && ! -f "$conf.before-kuma" ]] && ! grep -q '^# KUMA kiosk' "$conf"; then
+                cp -p "$conf" "$conf.before-kuma"
+            fi
+            cat > "$conf" <<EOF
+# KUMA kiosk
 [*]
 wallpaper_mode=color
 desktop_bg=#000000
@@ -240,19 +252,10 @@ show_trash=0
 show_documents=0
 show_mounts=0
 EOF
-
-    # (b) Second wallpaper path — Bookworm Wayland session uses a
-    #     different file for the labwc greeter background.
-    if command -v swaybg >/dev/null 2>&1 || apt-cache show swaybg >/dev/null 2>&1; then
-        apt-get install -y --no-install-recommends swaybg 2>/dev/null || true
-        cat > "/home/$TARGET_USER/.config/autostart/kuma-black-bg.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=KUMA black background
-Exec=sh -c 'pkill -f "swaybg " 2>/dev/null; swaybg -c "#000000"'
-X-GNOME-Autostart-enabled=true
-EOF
-    fi
+        done
+    done
+    # Earlier installers added an autostart entry that never started anything.
+    rm -f "/home/$TARGET_USER/.config/autostart/kuma-black-bg.desktop"
 
     # (c) Panel (taskbar) — KEEP IT VISIBLE. Paweł: 'nie ukrywaj calkiem
     #     gornych ikonek od wifi y aktualizacji — nie zabierajmy
